@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Runner – mini-jeu HTML5</title>
+  <style>
+    :root {
+      --bg: #0f1226;
+      --fg: #eaf0ff;
+      --accent: #6ee7ff;
+      --accent2: #a78bfa;
+      --muted: #8892b0;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: radial-gradient(1000px 600px at 70% 20%, #151a3e, var(--bg)); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    .wrap { display: grid; place-items: center; min-height: 100%; padding: 16px; }
+    .card { width: min(900px, 100%); background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 18px; box-shadow: 0 10px 40px rgba(0,0,0,0.35); overflow: hidden; }
+    header { display:flex; align-items:center; justify-content:space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.08); background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0)); }
+    h1 { font-size: clamp(18px, 2.2vw, 22px); margin: 0; letter-spacing: 0.3px; }
+    .btn { appearance: none; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: var(--fg); padding: 8px 12px; border-radius: 12px; cursor: pointer; font-weight: 600; transition: transform .06s ease, background .2s ease, border-color .2s ease; }
+    .btn:hover { background: rgba(255,255,255,0.12); }
+    .btn:active { transform: translateY(1px) scale(0.995); }
+    .hud { display:flex; align-items:center; gap: 14px; font-weight: 700; color: var(--accent); }
+    .hud small { color: var(--muted); font-weight: 600; }
+    canvas { display:block; width: 100%; height: auto; background:
+      linear-gradient(180deg, rgba(110,231,255,0.08), rgba(167,139,250,0.05)),
+      linear-gradient(180deg, #0b0e1f 0%, #0b0d1a 50%, #0b0e1f 100%);
+    }
+    footer { display:flex; align-items:center; justify-content:space-between; gap: 10px; padding: 12px 16px; border-top: 1px solid rgba(255,255,255,0.08); color: var(--muted); font-size: 14px; }
+
+    /* Touch controls */
+    .touch { display:none; gap:10px; padding: 10px 16px; }
+    .pad { flex:1; height:64px; display:flex; align-items:center; justify-content:center; border-radius: 14px; border: 1px solid rgba(255,255,255,0.15); background: rgba(255,255,255,0.06); user-select:none; -webkit-user-select:none; touch-action:manipulation; font-weight:800; letter-spacing:1px; }
+    @media (hover:none) and (pointer:coarse) { .touch{ display:flex; } }
+
+    .pill { padding: 4px 8px; border-radius: 999px; border:1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>Runner – mini-jeu HTML5</h1>
+        <div class="hud">
+          <div>Score: <span id="score">0</span></div>
+          <div class="pill">Meilleur: <span id="best">0</span></div>
+          <button id="pauseBtn" class="btn" title="P">Pause</button>
+          <button id="resetBtn" class="btn">Recommencer</button>
+        </div>
+      </header>
+
+      <canvas id="game" width="900" height="450" aria-label="Zone de jeu"></canvas>
+
+      <div class="touch">
+        <div class="pad" id="left">◀︎</div>
+        <div class="pad" id="jump">SAUT</div>
+        <div class="pad" id="right">▶︎</div>
+      </div>
+
+      <footer>
+        <div>
+          Contrôles: <strong>← →</strong> ou <strong>A D</strong> pour bouger, <strong>Espace</strong> pour sauter, <span class="pill">P</span> pour pause.
+        </div>
+        <div>
+          Fait avec ❤️ en HTML5 Canvas.
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <script>
+    // --- Utilitaires ---
+    const clamp = (v, min, max) => v < min ? min : (v > max ? max : v);
+    const rand = (a, b) => Math.random() * (b - a) + a;
+    const hsv = (h, s=70, l=55) => `hsl(${h}deg ${s}% ${l}%)`;
+
+    // --- Canvas ---
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    // Resize pour garder un ratio net tout en remplissant la carte
+    function fitCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth;
+      const ratio = 900 / 450;
+      let cw = canvas.parentElement.clientWidth;
+      let ch = cw / ratio;
+      canvas.style.height = ch + 'px';
+      canvas.width = 900 * dpr;
+      canvas.height = 450 * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    addEventListener('resize', fitCanvas, { passive: true });
+    fitCanvas();
+
+    // --- Monde ---
+    const GROUND_Y = 360; // baseline
+    const GRAVITY = 0.8;
+    const FRICTION = 0.85;
+
+    let playing = true;
+    let gameOver = false;
+    let t = 0; // temps
+    let score = 0;
+    let best = Number(localStorage.getItem('runner_best') || 0);
+    document.getElementById('best').textContent = best;
+
+    const player = {
+      x: 120, y: GROUND_Y, w: 28, h: 36, vx: 0, vy: 0,
+      grounded: true, hue: 190, 
+    };
+
+    const keys = new Set();
+    const obstacles = [];
+    let nextSpawn = 60; // frames
+
+    // --- Entrées clavier ---
+    addEventListener('keydown', (e) => {
+      if (['ArrowLeft','ArrowRight','a','d','A','D',' ' , 'p','P'].includes(e.key)) e.preventDefault();
+      if (e.key === 'p' || e.key === 'P') { togglePause(); return; }
+      if (e.code === 'Space') jump();
+      keys.add(e.key);
+    });
+    addEventListener('keyup', (e) => keys.delete(e.key));
+
+    // --- Touch controls ---
+    const leftBtn = document.getElementById('left');
+    const rightBtn = document.getElementById('right');
+    const jumpBtn = document.getElementById('jump');
+    const press = (k, on) => (on ? keys.add(k) : keys.delete(k));
+
+    const bindPad = (el, key) => {
+      let down = false;
+      const on = () => { down = true; press(key, true); el.style.transform = 'scale(0.98)'; };
+      const off = () => { down = false; press(key, false); el.style.transform = 'scale(1)'; };
+      el.addEventListener('touchstart', (e)=>{ e.preventDefault(); on(); }, {passive:false});
+      el.addEventListener('touchend', (e)=>{ e.preventDefault(); off(); }, {passive:false});
+      el.addEventListener('touchcancel', off, {passive:true});
+    };
+    bindPad(leftBtn, 'ArrowLeft');
+    bindPad(rightBtn, 'ArrowRight');
+    jumpBtn.addEventListener('touchstart', (e)=>{ e.preventDefault(); jump(); jumpBtn.style.transform='scale(0.98)'; }, {passive:false});
+    jumpBtn.addEventListener('touchend', ()=>{ jumpBtn.style.transform='scale(1)'; }, {passive:true});
+
+    function jump(){
+      if (!playing || gameOver) return;
+      if (player.grounded){ player.vy = -14; player.grounded = false; }
+    }
+
+    // --- Boucle principale ---
+    function loop(){
+      requestAnimationFrame(loop);
+      if (!playing) return;
+      update();
+      draw();
+    }
+    requestAnimationFrame(loop);
+
+    function togglePause(){
+      playing = !playing;
+      document.getElementById('pauseBtn').textContent = playing ? 'Pause' : 'Reprendre';
+    }
+
+    document.getElementById('pauseBtn').onclick = togglePause;
+    document.getElementById('resetBtn').onclick = reset;
+
+    function reset(){
+      obstacles.length = 0;
+      player.x = 120; player.y = GROUND_Y; player.vx = 0; player.vy = 0; player.grounded = true;
+      score = 0; t = 0; gameOver = false; playing = true; nextSpawn = 60;
+      document.getElementById('score').textContent = score;
+      document.getElementById('pauseBtn').textContent = 'Pause';
+    }
+
+    function update(){
+      t++;
+      // Déplacement joueur
+      const speed = 0.9;
+      if (keys.has('ArrowLeft') || keys.has('a') || keys.has('A')) player.vx -= speed;
+      if (keys.has('ArrowRight') || keys.has('d') || keys.has('D')) player.vx += speed;
+      player.vx *= FRICTION;
+      player.x += player.vx;
+
+      // Gravité
+      player.vy += GRAVITY;
+      player.y += player.vy;
+      if (player.y >= GROUND_Y){ player.y = GROUND_Y; player.vy = 0; player.grounded = true; }
+
+      // Limites
+      player.x = clamp(player.x, 20, 900 - 20);
+
+      // Génération d'obstacles
+      if (!gameOver){
+        nextSpawn--;
+        if (nextSpawn <= 0){
+          const type = Math.random() < 0.7 ? 'bloc' : 'barre';
+          const h = type === 'bloc' ? rand(20, 60) : 16;
+          const w = type === 'bloc' ? rand(20, 40) : rand(70, 140);
+          obstacles.push({ x: 900 + rand(0, 80), y: GROUND_Y - h, w, h, vx: - (3.8 + Math.min(3, score/300)), type });
+          nextSpawn = Math.max(22, 60 - Math.floor(score / 10));
+        }
+      }
+
+      // Mise à jour obstacles + score
+      for (let i=obstacles.length-1; i>=0; i--){
+        const o = obstacles[i];
+        o.x += o.vx;
+        if (o.x + o.w < -50) obstacles.splice(i,1);
+        // Collision AABB
+        if (!gameOver && rectsIntersect(player, o)){
+          endGame();
+        }
+      }
+
+      if (!gameOver){
+        score += 1; // ~par frame (60 fps)
+        document.getElementById('score').textContent = score;
+        if (score > best){ best = score; localStorage.setItem('runner_best', best); document.getElementById('best').textContent = best; }
+      }
+    }
+
+    function rectsIntersect(a,b){
+      return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function draw(){
+      const W = canvas.width / (window.devicePixelRatio ? Math.min(window.devicePixelRatio,2) : 1);
+      const H = canvas.height / (window.devicePixelRatio ? Math.min(window.devicePixelRatio,2) : 1);
+      // Fond parallaxe
+      ctx.clearRect(0,0,W,H);
+      drawBackground(W,H);
+
+      // Sol
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(0, GROUND_Y + 18, W, 3);
+
+      // Joueur (un petit robot stylisé)
+      drawPlayer(player);
+
+      // Obstacles
+      for (const o of obstacles){
+        if (o.type === 'bloc'){
+          ctx.fillStyle = 'rgba(255,255,255,0.12)';
+          roundRect(o.x, o.y, o.w, o.h, 6);
+          ctx.fill();
+        } else {
+          const hue = 240 + Math.sin((o.x + t*0.8) * 0.01) * 40;
+          ctx.fillStyle = hsv(hue, 70, 60);
+          roundRect(o.x, o.y, o.w, o.h, 8);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.2)';
+          ctx.fillRect(o.x, o.y + o.h - 3, o.w, 3);
+        }
+      }
+
+      if (gameOver) drawGameOver(W,H);
+    }
+
+    function drawBackground(W,H){
+      // Etoiles
+      ctx.save();
+      ctx.globalAlpha = 0.6;
+      for (let i=0;i<50;i++){
+        const x = (i*97 + t*0.1) % (W+100) - 50;
+        const y = (i*43 % (H*0.8));
+        ctx.fillStyle = 'rgba(255,255,255,0.15)';
+        ctx.fillRect(x, y, 2, 2);
+      }
+      ctx.restore();
+
+      // Montagnes parallaxe
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      const base = GROUND_Y + 18;
+      ctx.beginPath();
+      ctx.moveTo(0, base);
+      for (let x=0; x<=W; x+=20){
+        const y = base - 50 - Math.sin((x + t*0.5) * 0.01) * 10;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(W, base);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawPlayer(p){
+      const hue = 190 + Math.sin(t*0.1)*20;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      // Ombre
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.ellipse(p.w*0.5, p.h+14, 16, 6, 0, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 1;
+      // Corps
+      ctx.fillStyle = hsv(hue, 70, 60);
+      roundRect(0, -p.h, p.w, p.h, 8); ctx.fill();
+      // Visor
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      roundRect(4, -p.h+8, p.w-8, 10, 6); ctx.fill();
+      // Antenne
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.fillRect(p.w-6, -p.h-6, 2, 8);
+      ctx.beginPath(); ctx.arc(p.w-5, -p.h-8, 3, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+
+    function roundRect(x,y,w,h,r){
+      ctx.beginPath();
+      ctx.moveTo(x+r, y);
+      ctx.arcTo(x+w, y, x+w, y+h, r);
+      ctx.arcTo(x+w, y+h, x, y+h, r);
+      ctx.arcTo(x, y+h, x, y, r);
+      ctx.arcTo(x, y, x+w, y, r);
+      ctx.closePath();
+    }
+
+    function endGame(){
+      gameOver = true;
+      playing = false;
+    }
+
+    function drawGameOver(W,H){
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,W,H);
+      ctx.translate(W/2, H/2);
+      ctx.textAlign = 'center';
+      ctx.font = '700 42px system-ui, sans-serif';
+      ctx.fillStyle = 'white';
+      ctx.fillText('💥 GAME OVER', 0, -10);
+      ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillText(`Score: ${score} — Meilleur: ${best}`, 0, 22);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillText('Appuie sur R pour recommencer', 0, 54);
+      ctx.restore();
+    }
+
+    addEventListener('keydown', (e)=>{
+      if ((e.key === 'r' || e.key === 'R') && gameOver) reset();
+    });
+
+  </script>
+</body>
+</html>
